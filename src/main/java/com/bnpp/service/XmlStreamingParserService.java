@@ -670,6 +670,7 @@ public class XmlStreamingParserService {
                             return ancestor.attributes.get(attrName);
                         }
                     }
+                    return null;
                 }
                 if (element.attributes.containsKey(attrName)) {
                     return element.attributes.get(attrName);

@@ -463,6 +463,160 @@ public class ForeignKeyConstraintCreationTest {
         }
     }
 
+    @Test
+    void testEndToEndSpringBatchAndForeignKeysOnTestXmlWithoutManualRoots() throws Exception {
+        File xmlFile = new File("sample-data", "test.xml");
+        assertTrue(xmlFile.exists(), "sample-data/test.xml must exist");
+
+        List<FieldMapping> mappings = xmlSchemaDiscoveryService.generateIngestionJson(xmlFile.getAbsolutePath());
+        schemaProvisioningService.provisionAllTables(testConfig, mappings);
+
+        FileHistoryRecord fileRec = auditGovernanceService.registerOrResolveFile(
+                testConfig, xmlFile.getAbsolutePath(), "CANOPY_AUTO", "VND-AUTO1", null, "TEST_USER"
+        );
+
+        JobLaunchRequest req = new JobLaunchRequest();
+        req.setJobId("JOB-AUTO-TESTXML-" + System.currentTimeMillis());
+        req.setDbConfig(testConfig);
+        req.setXmlFilePath(xmlFile.getAbsolutePath());
+        req.setMappings(mappings);
+        req.setChunkSize(50);
+
+        String execId = "EXEC-AUTO-TESTXML-001";
+        var exec = dynamicBatchJobService.launchSpringBatchIngestion(req, fileRec, mappings, execId);
+        assertEquals("COMPLETED", exec.getStatus().name());
+
+        canonicalNormalizationService.normalizeAndUpsertCanonical(testConfig, fileRec, mappings, execId);
+
+        var fkExec = dynamicBatchJobService.runForeignKeyConstraintTasklet(testConfig, mappings, execId, fileRec.getFileId(), "TEST_USER");
+        assertEquals("COMPLETED", fkExec.getStatus().name());
+
+        DataSource ds = dataSourceService.getOrCreateDataSource(testConfig);
+        try (Connection conn = ds.getConnection()) {
+            // Verify address.person_id ONLY has values that exist in person.id
+            try (Statement stmt = conn.createStatement();
+                 ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM address a LEFT JOIN person p ON a.person_id = p.id WHERE p.id IS NULL")) {
+                assertTrue(rs.next());
+                assertEquals(0, rs.getInt(1), "No orphan person_id values should exist in address");
+            }
+
+            Map<String, String> addressFks = getImportedFks(conn.getMetaData(), "address");
+            assertTrue(addressFks.containsKey("person_id"), "address.person_id FK must be created");
+            assertTrue(addressFks.containsKey("country_id"), "address.country_id FK must be created");
+        }
+    }
+
+    @Test
+    void testEndToEndSpringBatchAndForeignKeysOnTesterXml() throws Exception {
+        File xmlFile = new File("uploads", "tester.xml");
+        assertTrue(xmlFile.exists(), "uploads/tester.xml must exist");
+
+        List<FieldMapping> mappings = xmlSchemaDiscoveryService.generateIngestionJson(xmlFile.getAbsolutePath());
+        schemaProvisioningService.provisionAllTables(testConfig, mappings);
+
+        FileHistoryRecord fileRec = auditGovernanceService.registerOrResolveFile(
+                testConfig, xmlFile.getAbsolutePath(), "ORG_AUTO", "VND-AUTO2", null, "TEST_USER"
+        );
+
+        JobLaunchRequest req = new JobLaunchRequest();
+        req.setJobId("JOB-AUTO-TESTER-" + System.currentTimeMillis());
+        req.setDbConfig(testConfig);
+        req.setXmlFilePath(xmlFile.getAbsolutePath());
+        req.setMappings(mappings);
+        req.setChunkSize(50);
+
+        String execId = "EXEC-AUTO-TESTER-001";
+        var exec = dynamicBatchJobService.launchSpringBatchIngestion(req, fileRec, mappings, execId);
+        assertEquals("COMPLETED", exec.getStatus().name());
+
+        canonicalNormalizationService.normalizeAndUpsertCanonical(testConfig, fileRec, mappings, execId);
+
+        var fkExec = dynamicBatchJobService.runForeignKeyConstraintTasklet(testConfig, mappings, execId, fileRec.getFileId(), "TEST_USER");
+        assertEquals("COMPLETED", fkExec.getStatus().name());
+
+        DataSource ds = dataSourceService.getOrCreateDataSource(testConfig);
+        try (Connection conn = ds.getConnection()) {
+            Map<String, String> empFks = getImportedFks(conn.getMetaData(), "employee");
+            assertTrue(empFks.containsKey("department_code"), "employee.department_code FK must be created");
+            assertEquals("department", empFks.get("department_code").toLowerCase());
+
+            Map<String, String> skillFks = getImportedFks(conn.getMetaData(), "skill");
+            assertTrue(skillFks.containsKey("employee_id"), "skill.employee_id FK must be created");
+            assertEquals("employee", skillFks.get("employee_id").toLowerCase());
+        }
+    }
+
+    @Test
+    void testChildTagCountMatchesExactXmlCountWithoutMultiplication() throws Exception {
+        String xml = """
+                <Records>
+                    <Person id="101">
+                        <name>Alice</name>
+                        <Addresses>
+                            <Address>
+                                <Location lat="12.97" lon="77.59"/>
+                                <Contact phone="555-0001"/>
+                            </Address>
+                            <Address>
+                                <Location lat="13.08" lon="80.27"/>
+                                <Contact phone="555-0002"/>
+                            </Address>
+                        </Addresses>
+                    </Person>
+                </Records>
+                """;
+        File xmlFile = File.createTempFile("child_count_", ".xml");
+        try (var fw = new java.io.FileWriter(xmlFile)) {
+            fw.write(xml);
+        }
+
+        FieldMapping addrPk = new FieldMapping("autogenerated", "PersonAddress", "id", "PK", "NONE");
+        FieldMapping addrFk = new FieldMapping("Records/Person/@id", "PersonAddress", "person_id", "FK", "NONE");
+        addrFk.setForeignKeyTable("Person");
+        addrFk.setForeignKeyColumn("id");
+
+        List<FieldMapping> mappings = List.of(
+                new FieldMapping("Records/Person/@id", "Person", "id", "PK", "NONE"),
+                new FieldMapping("Records/Person/name", "Person", "name", "NONE", "NONE"),
+                addrPk,
+                addrFk,
+                new FieldMapping("Records/Person/Addresses/Address/Location/@lat", "PersonAddress", "lat", "NONE", "NONE"),
+                new FieldMapping("Records/Person/Addresses/Address/Contact/@phone", "PersonAddress", "phone", "NONE", "NONE")
+        );
+
+        schemaProvisioningService.provisionAllTables(testConfig, mappings);
+        FileHistoryRecord fileRec = auditGovernanceService.registerOrResolveFile(
+                testConfig, xmlFile.getAbsolutePath(), "CHILD_COUNT", "VND-CC", null, "TEST_USER"
+        );
+
+        JobLaunchRequest req = new JobLaunchRequest();
+        req.setJobId("JOB-CHILD-COUNT-" + System.currentTimeMillis());
+        req.setDbConfig(testConfig);
+        req.setXmlFilePath(xmlFile.getAbsolutePath());
+        req.setMappings(mappings);
+        req.setRecordRootElement("Person");
+        req.setChunkSize(10);
+
+        String execId = "EXEC-CHILD-COUNT-001";
+        var exec = dynamicBatchJobService.launchSpringBatchIngestion(req, fileRec, mappings, execId);
+        assertEquals("COMPLETED", exec.getStatus().name());
+
+        DataSource ds = dataSourceService.getOrCreateDataSource(testConfig);
+        try (Connection conn = ds.getConnection();
+             Statement stmt = conn.createStatement()) {
+            try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM gs_personaddress")) {
+                assertTrue(rs.next());
+                assertEquals(2, rs.getInt(1), "2 <Address> tags in XML must produce exactly 2 rows in gs_personaddress, not 4 or 8");
+            }
+            try (ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM personaddress")) {
+                assertTrue(rs.next());
+                assertEquals(2, rs.getInt(1), "2 <Address> tags in XML must produce exactly 2 rows in personaddress, not 4 or 8");
+            }
+        } finally {
+            xmlFile.delete();
+        }
+    }
+
     private Map<String, String> getImportedFks(DatabaseMetaData meta, String tableName) throws SQLException {
         Map<String, String> map = new HashMap<>();
         for (String t : List.of(tableName, tableName.toUpperCase(), tableName.toLowerCase())) {

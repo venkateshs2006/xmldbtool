@@ -531,13 +531,11 @@ public class XmlSchemaDiscoveryService {
                         FieldMapping parentFk = new FieldMapping();
                         if (parent.pkAttr != null) {
                             parentFk.setXmlField(parent.pathStr + "/@" + parent.pkAttr);
-                            String tf = detectTransform(parent.attrs.getOrDefault(parent.pkAttr, "1"));
-                            parentFk.setTransform("NONE".equals(tf) ? "TO_INT" : tf);
+                            parentFk.setTransform(detectTransform(parent.attrs.getOrDefault(parent.pkAttr, "")));
                         } else if (parent.pkChildField != null) {
                             FieldInfo pfi = parent.fields.get(parent.pkChildField);
                             parentFk.setXmlField(pfi.pathStr);
-                            String tf = detectTransform(pfi.sampleVal);
-                            parentFk.setTransform("NONE".equals(tf) ? "TO_INT" : tf);
+                            parentFk.setTransform(detectTransform(pfi.sampleVal));
                         }
                         parentFk.setTargetTable(tbl);
                         parentFk.setTargetColumn(fkColName);
