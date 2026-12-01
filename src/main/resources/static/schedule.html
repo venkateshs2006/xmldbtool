@@ -420,6 +420,61 @@
             </div>
         </div>
 
+        <!-- SQL ER Diagram Popup Modal -->
+        <div id="erDiagramModal" class="hidden fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+            <div class="bg-white rounded-2xl shadow-2xl border border-gray-200 w-full max-w-6xl h-[88vh] flex flex-col overflow-hidden">
+                <div class="p-4 sm:p-5 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50">
+                    <div class="flex items-center gap-3">
+                        <div class="w-10 h-10 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center text-lg font-bold">
+                            <i class="fas fa-diagram-project"></i>
+                        </div>
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <h3 class="text-base font-bold text-gray-900">SQL Entity-Relationship (ER) Diagram</h3>
+                                <span id="er-diagram-stats-badge" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">0 Tables • 0 FKs</span>
+                            </div>
+                            <p class="text-xs text-gray-500">Live relational schema visualization generated from your active ingestion.json configuration</p>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <div class="inline-flex rounded-lg border border-gray-200 bg-white p-0.5 text-xs">
+                            <button type="button" id="btn-er-tab-visual" class="px-3 py-1 rounded-md font-bold bg-indigo-600 text-white">Visual ER</button>
+                            <button type="button" id="btn-er-tab-sql" class="px-3 py-1 rounded-md font-semibold text-gray-600 hover:text-gray-900">SQL DDL</button>
+                        </div>
+                        <div id="er-zoom-controls" class="inline-flex items-center rounded-lg border border-gray-200 bg-white text-xs">
+                            <button type="button" id="btn-er-zoom-out" class="px-2.5 py-1 hover:bg-gray-100 text-gray-700" title="Zoom Out"><i class="fas fa-search-minus"></i></button>
+                            <span id="er-zoom-label" class="px-2 font-mono text-[11px] font-bold text-gray-700 border-x border-gray-200">100%</span>
+                            <button type="button" id="btn-er-zoom-in" class="px-2.5 py-1 hover:bg-gray-100 text-gray-700" title="Zoom In"><i class="fas fa-search-plus"></i></button>
+                            <button type="button" id="btn-er-zoom-reset" class="px-2 py-1 hover:bg-gray-100 text-gray-600 border-l border-gray-200 text-[11px]" title="Reset Zoom">Reset</button>
+                        </div>
+                        <button type="button" id="btn-er-download-svg" class="btn text-xs py-1.5 px-3 bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 font-semibold">
+                            <i class="fas fa-download mr-1"></i> SVG
+                        </button>
+                        <button type="button" id="btn-er-copy-sql" class="hidden btn text-xs py-1.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">
+                            <i class="fas fa-copy mr-1"></i> Copy SQL
+                        </button>
+                        <button type="button" id="btn-close-er-modal" class="text-gray-400 hover:text-gray-600 text-lg ml-1">
+                            <i class="fas fa-times"></i>
+                        </button>
+                    </div>
+                </div>
+                <div class="flex-1 overflow-auto bg-slate-100 relative" id="er-diagram-scroll-container">
+                    <div id="er-diagram-canvas" class="min-w-full min-h-full p-6 flex items-start justify-start"></div>
+                    <div id="er-sql-ddl-panel" class="hidden p-6 h-full">
+                        <pre id="er-sql-ddl-code" class="w-full h-full p-5 rounded-xl bg-slate-900 text-emerald-300 font-mono text-xs overflow-auto border border-slate-700 leading-relaxed"></pre>
+                    </div>
+                </div>
+                <div class="p-3 sm:px-5 bg-white border-t border-gray-200 flex items-center justify-between text-[11px] text-gray-500">
+                    <div class="flex items-center gap-4">
+                        <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-amber-400 mr-1 align-middle"></span><strong>PK</strong> Primary Key</span>
+                        <span><span class="inline-block w-2.5 h-2.5 rounded-sm bg-indigo-500 mr-1 align-middle"></span><strong>FK</strong> Foreign Key</span>
+                        <span class="hidden sm:inline text-gray-400">Hover any table or relationship line to highlight connections</span>
+                    </div>
+                    <button type="button" id="btn-close-er-modal-2" class="btn btn-secondary text-xs py-1.5 px-4">Close</button>
+                </div>
+            </div>
+        </div>
+
         <!-- BNP Corporate Header with Menu Split -->
         <header>
             <div class="flex items-center gap-6">
@@ -870,6 +925,9 @@
                         </button>
                         <button type="button" id="btn-open-register-schema-modal" class="btn text-xs py-1.5 px-3 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200">
                             <i class="fas fa-bookmark mr-1.5"></i> Register Schema Version
+                        </button>
+                        <button type="button" id="btn-open-er-diagram-step3" class="btn text-xs py-1.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-xs">
+                            <i class="fas fa-diagram-project mr-1.5"></i> Open ER Diagram
                         </button>
                         <button type="button" id="btn-clear-mapping" class="btn btn-secondary text-xs py-1.5 px-3 text-red-600 hover:bg-red-50 hover:border-red-300">
                             <i class="fas fa-trash-can mr-1.5"></i> Clear All

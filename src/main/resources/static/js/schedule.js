@@ -432,6 +432,8 @@ function initStepHandlers() {
         btnStep2DownloadJson.addEventListener('click', () => downloadIngestionJson());
     }
 
+    initErDiagramModalHandlers();
+
     const btnUseCanopyDemo = document.getElementById('btn-use-canopy-demo');
     if (btnUseCanopyDemo) {
         btnUseCanopyDemo.addEventListener('click', async () => {
@@ -2543,7 +2545,10 @@ function updateStep2IngestionStatus() {
                         <div class="text-[11px] text-emerald-800 font-normal mt-0.5">Primary keys &amp; parent foreign keys mapped automatically. Ready for schema provisioning &amp; execution.</div>
                     </div>
                 </div>
-                <div class="flex items-center gap-1.5 shrink-0">
+                <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    <button type="button" onclick="openErDiagramModal()" class="btn text-[11px] py-1 px-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded shadow-xs">
+                        <i class="fas fa-diagram-project mr-1"></i> Open ER Diagram
+                    </button>
                     <button type="button" onclick="downloadIngestionJson()" class="btn text-[11px] py-1 px-2.5 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold rounded shadow-xs">
                         <i class="fas fa-download mr-1 text-emerald-600"></i> Download JSON
                     </button>
@@ -3183,5 +3188,518 @@ async function submitRegisterSchema() {
         showToast(err.message || 'Network error registering schema version.', 'error');
     }
 }
+
+// =========================================================================
+// SQL ER DIAGRAM POPUP MODAL (Visual SVG + SQL DDL)
+// =========================================================================
+let erDiagramZoom = 1.0;
+
+function initErDiagramModalHandlers() {
+    const btnStep3 = document.getElementById('btn-open-er-diagram-step3');
+    if (btnStep3) btnStep3.addEventListener('click', () => openErDiagramModal());
+
+    const modal = document.getElementById('erDiagramModal');
+    const close1 = document.getElementById('btn-close-er-modal');
+    const close2 = document.getElementById('btn-close-er-modal-2');
+    const closeModal = () => { if (modal) modal.classList.add('hidden'); };
+    if (close1) close1.addEventListener('click', closeModal);
+    if (close2) close2.addEventListener('click', closeModal);
+    if (modal) {
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeModal();
+        });
+    }
+
+    const btnTabVisual = document.getElementById('btn-er-tab-visual');
+    const btnTabSql = document.getElementById('btn-er-tab-sql');
+    const canvas = document.getElementById('er-diagram-canvas');
+    const sqlPanel = document.getElementById('er-sql-ddl-panel');
+    const zoomControls = document.getElementById('er-zoom-controls');
+    const btnDownloadSvg = document.getElementById('btn-er-download-svg');
+    const btnCopySql = document.getElementById('btn-er-copy-sql');
+
+    if (btnTabVisual && btnTabSql) {
+        btnTabVisual.addEventListener('click', () => {
+            btnTabVisual.className = 'px-3 py-1 rounded-md font-bold bg-indigo-600 text-white';
+            btnTabSql.className = 'px-3 py-1 rounded-md font-semibold text-gray-600 hover:text-gray-900';
+            if (canvas) canvas.classList.remove('hidden');
+            if (sqlPanel) sqlPanel.classList.add('hidden');
+            if (zoomControls) zoomControls.classList.remove('hidden');
+            if (btnDownloadSvg) btnDownloadSvg.classList.remove('hidden');
+            if (btnCopySql) btnCopySql.classList.add('hidden');
+        });
+        btnTabSql.addEventListener('click', () => {
+            btnTabSql.className = 'px-3 py-1 rounded-md font-bold bg-indigo-600 text-white';
+            btnTabVisual.className = 'px-3 py-1 rounded-md font-semibold text-gray-600 hover:text-gray-900';
+            if (canvas) canvas.classList.add('hidden');
+            if (sqlPanel) sqlPanel.classList.remove('hidden');
+            if (zoomControls) zoomControls.classList.add('hidden');
+            if (btnDownloadSvg) btnDownloadSvg.classList.add('hidden');
+            if (btnCopySql) btnCopySql.classList.remove('hidden');
+        });
+    }
+
+    const applyZoom = (newZoom) => {
+        erDiagramZoom = Math.min(2.0, Math.max(0.4, Math.round(newZoom * 10) / 10));
+        const label = document.getElementById('er-zoom-label');
+        if (label) label.textContent = `${Math.round(erDiagramZoom * 100)}%`;
+        const svg = document.querySelector('#er-diagram-canvas svg');
+        if (svg) {
+            svg.style.transform = `scale(${erDiagramZoom})`;
+            svg.style.transformOrigin = 'top left';
+        }
+    };
+
+    const btnIn = document.getElementById('btn-er-zoom-in');
+    const btnOut = document.getElementById('btn-er-zoom-out');
+    const btnReset = document.getElementById('btn-er-zoom-reset');
+    if (btnIn) btnIn.addEventListener('click', () => applyZoom(erDiagramZoom + 0.1));
+    if (btnOut) btnOut.addEventListener('click', () => applyZoom(erDiagramZoom - 0.1));
+    if (btnReset) btnReset.addEventListener('click', () => applyZoom(1.0));
+
+    if (btnDownloadSvg) {
+        btnDownloadSvg.addEventListener('click', () => {
+            const svg = document.querySelector('#er-diagram-canvas svg');
+            if (!svg) return;
+            const serializer = new XMLSerializer();
+            const source = serializer.serializeToString(svg);
+            const blob = new Blob([source], { type: 'image/svg+xml;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'schema-er-diagram.svg';
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+    }
+
+    if (btnCopySql) {
+        btnCopySql.addEventListener('click', async () => {
+            const code = document.getElementById('er-sql-ddl-code');
+            if (!code) return;
+            try {
+                await navigator.clipboard.writeText(code.textContent);
+                showToast('SQL DDL copied to clipboard!', 'success');
+            } catch (e) {
+                showToast('Could not copy to clipboard.', 'warning');
+            }
+        });
+    }
+}
+
+function resolveSqlTypeFromTransform(transform) {
+    const t = (transform || 'NONE').toUpperCase();
+    if (t === 'TO_INT' || t === 'TO_LONG') return 'BIGINT';
+    if (t === 'TO_DECIMAL' || t === 'TO_DOUBLE' || t === 'TO_NUMERIC') return 'DECIMAL(18,4)';
+    if (t === 'TO_BOOLEAN') return 'BOOLEAN';
+    if (t === 'TO_DATE' || t === 'TO_TIMESTAMP') return 'TIMESTAMP';
+    return 'VARCHAR(1000)';
+}
+
+function parseErSchemaFromMappings(mappings) {
+    const tables = new Map();
+
+    mappings.forEach(m => {
+        let rawTbl = (m.targetTable || '').trim();
+        if (!rawTbl) return;
+        const tblName = (window.cleanEntityName ? window.cleanEntityName(rawTbl) : rawTbl.replace(/^gs_/i, '')).toLowerCase();
+        const colName = (m.targetColumn || '').trim().toLowerCase();
+        if (!tblName || !colName) return;
+
+        if (!tables.has(tblName)) {
+            tables.set(tblName, {
+                name: tblName,
+                columns: [],
+                colSet: new Set()
+            });
+        }
+        const tbl = tables.get(tblName);
+        if (tbl.colSet.has(colName)) return;
+        tbl.colSet.add(colName);
+
+        const constraint = (m.constraintType || 'NONE').toUpperCase();
+        let refTable = null;
+        let refCol = null;
+
+        if (constraint === 'FK') {
+            if (m.foreignKeyTable) {
+                refTable = (window.cleanEntityName ? window.cleanEntityName(m.foreignKeyTable) : m.foreignKeyTable).toLowerCase();
+                refCol = (m.foreignKeyColumn || 'id').toLowerCase();
+            } else if (m.references) {
+                const parts = m.references.trim().split('.');
+                refTable = (window.cleanEntityName ? window.cleanEntityName(parts[0]) : parts[0]).toLowerCase();
+                refCol = (parts[1] || 'id').toLowerCase();
+            } else if (colName.endsWith('_id') && colName.length > 3) {
+                refTable = colName.substring(0, colName.length - 3);
+                refCol = 'id';
+            }
+        }
+
+        tbl.columns.push({
+            name: colName,
+            sqlType: resolveSqlTypeFromTransform(m.transform),
+            constraint,
+            refTable,
+            refCol
+        });
+    });
+
+    const relationships = [];
+    tables.forEach(tbl => {
+        tbl.columns.forEach(col => {
+            if (col.constraint === 'FK' && col.refTable && tables.has(col.refTable)) {
+                relationships.push({
+                    fromTable: tbl.name,
+                    fromCol: col.name,
+                    toTable: col.refTable,
+                    toCol: col.refCol || 'id'
+                });
+            }
+        });
+    });
+
+    return { tables, relationships };
+}
+
+function openErDiagramModal() {
+    const mappings = (typeof collectFieldMappings === 'function' ? collectFieldMappings() : null);
+    const activeMappings = (mappings && mappings.length > 0) ? mappings : (AppState.mapping.fieldMappings || []);
+
+    if (!activeMappings || activeMappings.length === 0) {
+        showToast('Please load, generate, or configure ingestion.json first to view the SQL ER Diagram.', 'warning', 'No Mappings Found');
+        return;
+    }
+
+    const modal = document.getElementById('erDiagramModal');
+    const canvas = document.getElementById('er-diagram-canvas');
+    const sqlCode = document.getElementById('er-sql-ddl-code');
+    const badge = document.getElementById('er-diagram-stats-badge');
+    if (!modal || !canvas) return;
+
+    erDiagramZoom = 1.0;
+    const zoomLabel = document.getElementById('er-zoom-label');
+    if (zoomLabel) zoomLabel.textContent = '100%';
+
+    const { tables, relationships } = parseErSchemaFromMappings(activeMappings);
+    if (badge) {
+        badge.textContent = `${tables.size} Tables • ${relationships.length} Foreign Keys`;
+    }
+
+    renderErDiagramSvg(canvas, tables, relationships);
+    if (sqlCode) {
+        sqlCode.textContent = buildSqlDdlFromErSchema(tables, relationships);
+    }
+
+    // Reset to Visual tab on open
+    const btnTabVisual = document.getElementById('btn-er-tab-visual');
+    if (btnTabVisual) btnTabVisual.click();
+
+    modal.classList.remove('hidden');
+}
+
+function renderErDiagramSvg(container, tables, relationships) {
+    const tableList = Array.from(tables.values());
+    if (tableList.length === 0) {
+        container.innerHTML = '<div class="text-sm text-gray-500 p-8">No tables found in ingestion.json.</div>';
+        return;
+    }
+
+    // Topological layering: parents (no outgoing FKs to other tables) on the left, children to the right
+    const depthMap = new Map();
+    tableList.forEach(t => depthMap.set(t.name, 0));
+    for (let iter = 0; iter < tableList.length; iter++) {
+        let changed = false;
+        relationships.forEach(r => {
+            if (r.fromTable !== r.toTable) {
+                const targetDepth = (depthMap.get(r.toTable) || 0) + 1;
+                if (targetDepth > (depthMap.get(r.fromTable) || 0)) {
+                    depthMap.set(r.fromTable, targetDepth);
+                    changed = true;
+                }
+            }
+        });
+        if (!changed) break;
+    }
+
+    const layers = new Map();
+    tableList.forEach(t => {
+        const d = depthMap.get(t.name) || 0;
+        if (!layers.has(d)) layers.set(d, []);
+        layers.get(d).push(t);
+    });
+
+    const sortedLayers = Array.from(layers.keys()).sort((a, b) => a - b);
+    const BOX_W = 265;
+    const HEADER_H = 34;
+    const ROW_H = 24;
+    const COL_GAP = 110;
+    const ROW_GAP = 34;
+    const PAD = 36;
+
+    const positions = new Map();
+    let maxCanvasW = 800;
+    let maxCanvasH = 500;
+
+    sortedLayers.forEach((layerIdx, colIdx) => {
+        const colTables = layers.get(layerIdx);
+        const x = PAD + colIdx * (BOX_W + COL_GAP);
+        let y = PAD;
+
+        colTables.forEach(t => {
+            const h = HEADER_H + Math.max(1, t.columns.length) * ROW_H + 10;
+            const colYOffsets = new Map();
+            t.columns.forEach((c, idx) => {
+                colYOffsets.set(c.name, y + HEADER_H + idx * ROW_H + ROW_H / 2 + 2);
+            });
+            positions.set(t.name, { x, y, w: BOX_W, h, colYOffsets });
+            y += h + ROW_GAP;
+            maxCanvasH = Math.max(maxCanvasH, y + PAD);
+        });
+        maxCanvasW = Math.max(maxCanvasW, x + BOX_W + PAD + 40);
+    });
+
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', String(maxCanvasW));
+    svg.setAttribute('height', String(maxCanvasH));
+    svg.setAttribute('viewBox', `0 0 ${maxCanvasW} ${maxCanvasH}`);
+    svg.style.background = '#f8fafc';
+    svg.style.borderRadius = '12px';
+    svg.style.border = '1px solid #e2e8f0';
+
+    // Defs: grid pattern + arrow markers
+    const defs = document.createElementNS(ns, 'defs');
+    defs.innerHTML = `
+        <pattern id="er-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#e2e8f0" stroke-width="0.6" />
+        </pattern>
+        <marker id="er-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5" />
+        </marker>
+        <marker id="er-dot" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="6" markerHeight="6">
+            <circle cx="4" cy="4" r="3" fill="#4f46e5" />
+        </marker>
+    `;
+    svg.appendChild(defs);
+
+    const bgRect = document.createElementNS(ns, 'rect');
+    bgRect.setAttribute('width', String(maxCanvasW));
+    bgRect.setAttribute('height', String(maxCanvasH));
+    bgRect.setAttribute('fill', 'url(#er-grid)');
+    svg.appendChild(bgRect);
+
+    // Draw relationship edges first (behind cards)
+    const edgeGroup = document.createElementNS(ns, 'g');
+    relationships.forEach((rel, idx) => {
+        const fromBox = positions.get(rel.fromTable);
+        const toBox = positions.get(rel.toTable);
+        if (!fromBox || !toBox) return;
+
+        const y1 = fromBox.colYOffsets.get(rel.fromCol) || (fromBox.y + HEADER_H / 2);
+        const y2 = toBox.colYOffsets.get(rel.toCol) || (toBox.y + HEADER_H / 2);
+
+        let x1, x2, pathD;
+        if (rel.fromTable === rel.toTable) {
+            // Self-referencing FK loop on right edge
+            x1 = fromBox.x + fromBox.w;
+            x2 = toBox.x + toBox.w;
+            pathD = `M ${x1} ${y1} C ${x1 + 55} ${y1}, ${x2 + 55} ${y2}, ${x2} ${y2}`;
+        } else if (fromBox.x >= toBox.x + toBox.w) {
+            // Child is to the right of parent
+            x1 = fromBox.x;
+            x2 = toBox.x + toBox.w;
+            const midX = (x1 + x2) / 2;
+            pathD = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+        } else {
+            // Parent is to the right or same column
+            x1 = fromBox.x + fromBox.w;
+            x2 = toBox.x;
+            const offset = 35 + (idx % 4) * 10;
+            pathD = `M ${x1} ${y1} C ${x1 + offset} ${y1}, ${x2 - offset} ${y2}, ${x2} ${y2}`;
+        }
+
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', pathD);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', '#6366f1');
+        path.setAttribute('stroke-width', '1.8');
+        path.setAttribute('stroke-opacity', '0.75');
+        path.setAttribute('marker-start', 'url(#er-dot)');
+        path.setAttribute('marker-end', 'url(#er-arrow)');
+        path.setAttribute('data-from', rel.fromTable);
+        path.setAttribute('data-to', rel.toTable);
+        path.style.transition = 'stroke-width 0.15s, stroke-opacity 0.15s';
+
+        const title = document.createElementNS(ns, 'title');
+        title.textContent = `${rel.fromTable}.${rel.fromCol} → ${rel.toTable}.${rel.toCol}`;
+        path.appendChild(title);
+        edgeGroup.appendChild(path);
+    });
+    svg.appendChild(edgeGroup);
+
+    // Draw table boxes
+    tableList.forEach(t => {
+        const box = positions.get(t.name);
+        const g = document.createElementNS(ns, 'g');
+        g.setAttribute('transform', `translate(${box.x}, ${box.y})`);
+        g.style.cursor = 'pointer';
+
+        // Shadow + card
+        const card = document.createElementNS(ns, 'rect');
+        card.setAttribute('width', String(box.w));
+        card.setAttribute('height', String(box.h));
+        card.setAttribute('rx', '8');
+        card.setAttribute('fill', '#ffffff');
+        card.setAttribute('stroke', '#cbd5e1');
+        card.setAttribute('stroke-width', '1.5');
+        g.appendChild(card);
+
+        // Header bar
+        const hdr = document.createElementNS(ns, 'rect');
+        hdr.setAttribute('width', String(box.w));
+        hdr.setAttribute('height', String(HEADER_H));
+        hdr.setAttribute('rx', '8');
+        hdr.setAttribute('fill', '#0f172a');
+        g.appendChild(hdr);
+
+        const hdrFix = document.createElementNS(ns, 'rect');
+        hdrFix.setAttribute('y', String(HEADER_H - 8));
+        hdrFix.setAttribute('width', String(box.w));
+        hdrFix.setAttribute('height', '8');
+        hdrFix.setAttribute('fill', '#0f172a');
+        g.appendChild(hdrFix);
+
+        const title = document.createElementNS(ns, 'text');
+        title.setAttribute('x', '12');
+        title.setAttribute('y', '22');
+        title.setAttribute('fill', '#ffffff');
+        title.setAttribute('font-family', 'JetBrains Mono, monospace');
+        title.setAttribute('font-size', '12');
+        title.setAttribute('font-weight', '700');
+        title.textContent = t.name;
+        g.appendChild(title);
+
+        // Columns
+        t.columns.forEach((col, idx) => {
+            const ry = HEADER_H + idx * ROW_H;
+            if (idx > 0) {
+                const sep = document.createElementNS(ns, 'line');
+                sep.setAttribute('x1', '0');
+                sep.setAttribute('x2', String(box.w));
+                sep.setAttribute('y1', String(ry));
+                sep.setAttribute('y2', String(ry));
+                sep.setAttribute('stroke', '#f1f5f9');
+                sep.setAttribute('stroke-width', '1');
+                g.appendChild(sep);
+            }
+
+            if (col.constraint === 'PK' || col.constraint === 'FK') {
+                const badgeRect = document.createElementNS(ns, 'rect');
+                badgeRect.setAttribute('x', '8');
+                badgeRect.setAttribute('y', String(ry + 5));
+                badgeRect.setAttribute('width', '22');
+                badgeRect.setAttribute('height', '14');
+                badgeRect.setAttribute('rx', '3');
+                badgeRect.setAttribute('fill', col.constraint === 'PK' ? '#fef3c7' : '#e0e7ff');
+                g.appendChild(badgeRect);
+
+                const badgeTxt = document.createElementNS(ns, 'text');
+                badgeTxt.setAttribute('x', '19');
+                badgeTxt.setAttribute('y', String(ry + 15));
+                badgeTxt.setAttribute('text-anchor', 'middle');
+                badgeTxt.setAttribute('fill', col.constraint === 'PK' ? '#b45309' : '#4338ca');
+                badgeTxt.setAttribute('font-family', 'JetBrains Mono, monospace');
+                badgeTxt.setAttribute('font-size', '9');
+                badgeTxt.setAttribute('font-weight', '700');
+                badgeTxt.textContent = col.constraint;
+                g.appendChild(badgeTxt);
+            }
+
+            const colText = document.createElementNS(ns, 'text');
+            colText.setAttribute('x', '36');
+            colText.setAttribute('y', String(ry + 16));
+            colText.setAttribute('fill', '#1e293b');
+            colText.setAttribute('font-family', 'JetBrains Mono, monospace');
+            colText.setAttribute('font-size', '11');
+            colText.setAttribute('font-weight', col.constraint === 'PK' ? '700' : '500');
+            colText.textContent = col.name.length > 18 ? col.name.slice(0, 17) + '…' : col.name;
+            g.appendChild(colText);
+
+            const typeText = document.createElementNS(ns, 'text');
+            typeText.setAttribute('x', String(box.w - 10));
+            typeText.setAttribute('y', String(ry + 16));
+            typeText.setAttribute('text-anchor', 'end');
+            typeText.setAttribute('fill', '#64748b');
+            typeText.setAttribute('font-family', 'JetBrains Mono, monospace');
+            typeText.setAttribute('font-size', '9.5');
+            typeText.textContent = col.sqlType.replace('(1000)', '');
+            g.appendChild(typeText);
+        });
+
+        // Hover highlight for connected edges
+        g.addEventListener('mouseenter', () => {
+            card.setAttribute('stroke', '#4f46e5');
+            card.setAttribute('stroke-width', '2.5');
+            edgeGroup.querySelectorAll('path').forEach(p => {
+                const match = p.getAttribute('data-from') === t.name || p.getAttribute('data-to') === t.name;
+                p.setAttribute('stroke-width', match ? '3' : '1.2');
+                p.setAttribute('stroke-opacity', match ? '1' : '0.2');
+                p.setAttribute('stroke', match ? '#00965e' : '#94a3b8');
+            });
+        });
+        g.addEventListener('mouseleave', () => {
+            card.setAttribute('stroke', '#cbd5e1');
+            card.setAttribute('stroke-width', '1.5');
+            edgeGroup.querySelectorAll('path').forEach(p => {
+                p.setAttribute('stroke-width', '1.8');
+                p.setAttribute('stroke-opacity', '0.75');
+                p.setAttribute('stroke', '#6366f1');
+            });
+        });
+
+        svg.appendChild(g);
+    });
+
+    container.innerHTML = '';
+    container.appendChild(svg);
+}
+
+function buildSqlDdlFromErSchema(tables, relationships) {
+    const lines = ['-- Generated SQL Schema DDL from active ingestion.json', ''];
+    tables.forEach(t => {
+        const pkCols = t.columns.filter(c => c.constraint === 'PK').map(c => c.name);
+        const pkCol = pkCols.length > 0 ? pkCols[0] : 'id';
+
+        lines.push(`CREATE TABLE IF NOT EXISTS ${t.name} (`);
+        if (pkCols.length === 0) {
+            lines.push(`    id VARCHAR(128) PRIMARY KEY,`);
+        }
+        t.columns.forEach(c => {
+            const pkTag = c.name === pkCol && pkCols.length > 0 ? ' PRIMARY KEY' : '';
+            lines.push(`    ${c.name} ${c.sqlType}${pkTag},`);
+        });
+        lines.push(`    starting_bnpp_id VARCHAR(64),`);
+        lines.push(`    current_bnpp_id VARCHAR(64),`);
+        lines.push(`    file_id VARCHAR(64),`);
+        lines.push(`    file_version_number INT DEFAULT 1,`);
+        lines.push(`    vendor_id VARCHAR(64),`);
+        lines.push(`    historical_bnpp_ids TEXT,`);
+        lines.push(`    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,`);
+        lines.push(`    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`);
+        lines.push(`);`);
+        lines.push('');
+    });
+
+    if (relationships.length > 0) {
+        lines.push('-- Foreign Key Constraints');
+        relationships.forEach(r => {
+            const fkName = `fk_${r.fromTable}_${r.fromCol}`.slice(0, 60);
+            lines.push(`ALTER TABLE ${r.fromTable} ADD CONSTRAINT ${fkName} FOREIGN KEY (${r.fromCol}) REFERENCES ${r.toTable} (${r.toCol});`);
+        });
+    }
+    return lines.join('\n');
+}
+
+window.openErDiagramModal = openErDiagramModal;
 
 
